@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ms">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GrupChat</title>
+<meta name="claude:search" content="A simple group chat app in Malay, in the style of a mobile messenger. People pick a group and send text, pictures and short voice messages, and the owner can add or rename groups.">
+<style>
+:root{color-scheme:light;--bg:#eef6f4;--card:#fff;--ink:#14302b;--mute:#6b827d;--acc:#0f766e;--on:#fff;--me:#ccf0e4;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0b1614;--card:#14231f;--ink:#e6f4f0;--mute:#8ba8a1;--acc:#2dd4bf;--on:#062521;--me:#164a40}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0b1614;--card:#14231f;--ink:#e6f4f0;--mute:#8ba8a1;--acc:#2dd4bf;--on:#062521;--me:#164a40}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+header{flex-wrap:wrap}header h1{flex-basis:100%}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+header,footer{display:flex;gap:8px;padding:10px;background:var(--card);align-items:center}
+header h1{flex:1;font-size:18px;margin:0}
+button,input,.pick{font:inherit;border:0;border-radius:22px;padding:10px 14px}
+button,.pick{background:var(--acc);color:var(--on);cursor:pointer}
+input{background:var(--bg);color:var(--ink);min-width:0;flex:1}
+#tabs{display:flex;gap:6px;overflow-x:auto;padding:8px;flex:none}
+#tabs button{background:var(--card);color:var(--ink);white-space:nowrap}
+#tabs button.on{background:var(--acc);color:var(--on)}
+main{flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:8px}
+.m{background:var(--card);padding:8px 12px;border-radius:16px;max-width:82%;align-self:flex-start;overflow-wrap:anywhere}
+.m.me{align-self:flex-end;background:var(--me)}
+.m small{display:block;color:var(--mute)}
+.m img{max-width:100%;border-radius:10px;display:block}
+.m audio{max-width:100%}
+#note{color:var(--mute);text-align:center;font-size:13px;padding:4px 10px}
+</style>
+</head>
+<body>
+<header><h1 id="title">💬 GrupChat</h1><button id="ahli">👥</button><button id="bell">🔔</button><button id="join">Sertai</button><button id="add">＋ Group</button><button id="inv">🔗</button><button id="ren">✏️</button></header>
+<div id="tabs"></div>
+<main id="list"></main>
+<div id="note">Menyambung…</div>
+<footer id="ask" hidden><input id="askIn" maxlength="30"><button id="askOk">OK</button></footer>
+<footer>
+<label class="pick">📷<input id="pic" type="file" accept="image/*" hidden></label>
+<button id="mic">🎤</button>
+<input id="txt" placeholder="Taip mesej" maxlength="1000">
+<button id="send">➤</button>
+</footer>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script>
+const $=i=>document.getElementById(i);
+const el=(t,p)=>Object.assign(document.createElement(t),p);
+const note=t=>$("note").textContent=t;
+let db,gid,uid,ac,rec,me=localStorage.getItem("nama")||"",groups=[];
+function ask(label,done){
+  $("ask").hidden=false;$("askIn").placeholder=label;$("askIn").value="";$("askIn").focus();
+  $("askOk").onclick=()=>{const v=$("askIn").value.trim();if(v){$("ask").hidden=true;done(v)}};
+}
+async function loadGroups(pick){
+  const {data,error}=await db.from("groups").select("id,name,code").order("name");
+  if(error)return note(error.message);
+  groups=data;const id=pick||gid||data[0]?.id;
+  if(id)open(id);else note("Tekan ＋ Group, atau Sertai guna kod.");
+}
+function tabs(){
+  $("tabs").replaceChildren(...groups.map(g=>el("button",{textContent:g.name,className:g.id===gid?"on":"",onclick:()=>open(g.id)})));
+  $("title").textContent="💬 "+(groups.find(g=>g.id===gid)?.name||"GrupChat");
+}
+async function load(){
+  const id=gid;
+  const {data,error}=await db.from("messages").select("*").eq("group_id",id).order("id",{ascending:false}).limit(50);
+  if(error)return note(error.message);
+  const items=await Promise.all(data.reverse().map(async m=>{
+    const b=el("div",{className:"m"+(m.name===me?" me":"")});
+    b.append(el("small",{textContent:m.name}));
+    if(m.type==="text")b.append(el("span",{textContent:m.body}));
+    else{
+      const r=await db.storage.from("media").createSignedUrl(m.body,3600);
+      if(r.data)b.append(el(m.type==="img"?"img":"audio",{src:r.data.signedUrl,controls:true}));
+    }
+    return b;
+  }));
+  if(id!==gid)return;
+  $("list").replaceChildren(...items);$("list").scrollTop=1e9;
+}
+function open(id){
+  gid=id;tabs();note("");$("list").replaceChildren();
+  load();
+}
+async function post(type,body){
+  if(!gid){note("Pilih group dulu.");return false}
+  const {error}=await db.from("messages").insert({group_id:gid,name:me,type,body});
+  if(error){note(error.message);return false}
+  load();return true;
+}
+async function upload(type,blob){
+  if(!gid)return note("Pilih group dulu.");
+  note("Memuat naik…");
+  const path=gid+"/"+crypto.randomUUID();
+  const {error}=await db.storage.from("media").upload(path,blob,{contentType:blob.type});
+  if(error)return note(error.message);
+  note("");post(type,path);
+}
+async function rpc(fn,args){
+  const {data,error}=await db.rpc(fn,args);
+  if(error)return note(error.message);
+  if(!data)return note("Kod tak dijumpai.");
+  await db.rpc("save_name",{n:me});
+  loadGroups(data);
+}
+$("add").onclick=()=>ask("Nama group baru",v=>rpc("create_group",{n:v}));
+$("join").onclick=()=>ask("Kod jemputan",v=>rpc("join_group",{c:v}));
+$("inv").onclick=async()=>{
+  const g=groups.find(x=>x.id===gid);if(!g)return note("Pilih group dulu.");
+  const text="Jom masuk "+g.name+"!\nBuka: "+location.origin+location.pathname+"\nTekan Sertai, taip kod: "+g.code;
+  note("Kod jemputan: "+g.code);
+  try{
+    if(navigator.share)await navigator.share({title:"Jemputan "+g.name,text});
+    else{await navigator.clipboard.writeText(text);note("Jemputan disalin. Tampal dalam email.")}
+  }catch(e){}
+};
+$("ren").onclick=()=>gid&&ask("Nama baru group",async v=>{
+  const {data,error}=await db.from("groups").update({name:v}).eq("id",gid).select();
+  if(error||!data.length)return note("Hanya admin group boleh tukar nama.");
+  loadGroups(gid);
+});
+$("send").onclick=async()=>{const v=$("txt").value.trim();if(v&&await post("text",v))$("txt").value=""};
+$("txt").onkeydown=e=>{if(e.key==="Enter")$("send").click()};
+$("pic").onchange=e=>{const f=e.target.files[0];e.target.value="";if(f)upload("img",f)};
+$("mic").onclick=async()=>{
+  if(rec)return rec.stop();
+  try{
+    const s=await navigator.mediaDevices.getUserMedia({audio:true});
+    const parts=[];rec=new MediaRecorder(s);
+    rec.ondataavailable=e=>parts.push(e.data);
+    rec.onstop=()=>{
+      s.getTracks().forEach(t=>t.stop());
+      const type=rec.mimeType.split(";")[0];rec=null;$("mic").textContent="🎤";
+      upload("voice",new Blob(parts,{type}));
+    };
+    rec.start();$("mic").textContent="⏹️";note("Merakam… tekan ⏹️ untuk hantar");
+  }catch(e){rec=null;note("Mikrofon tidak dapat digunakan.")}
+};
+async function start(){
+  db=supabase.createClient(URL_SB,KEY);
+  const {data}=await db.auth.getSession();
+  if(!data.session){const {error}=await db.auth.signInAnonymously();if(error)return note(error.message)}
+  uid=(await db.auth.getUser()).data.user?.id;
+  await db.rpc("save_name",{n:me});
+  db.channel("semua").on("postgres_changes",{event:"INSERT",schema:"public",table:"messages"},p=>{
+    const m=p.new;
+    if(m.group_id===gid)load();
+    if(m.user_id!==uid)alertMsg(m);
+  }).subscribe();
+  loadGroups();
+}
+function beep(){
+  if(!ac)return;
+  const o=ac.createOscillator(),g=ac.createGain();
+  o.frequency.value=880;g.gain.value=.2;o.connect(g);g.connect(ac.destination);
+  o.start();o.stop(ac.currentTime+.2);
+}
+async function alertMsg(m){
+  beep();navigator.vibrate?.(200);
+  if(!document.hidden||window.Notification?.permission!=="granted")return;
+  const r=await navigator.serviceWorker.ready;
+  r.showNotification(groups.find(g=>g.id===m.group_id)?.name||"GrupChat",{body:m.name+": "+(m.type==="text"?m.body:m.type==="img"?"📷 Gambar":"🎤 Suara"),tag:m.group_id});
+}
+document.addEventListener("click",()=>{ac=ac||new AudioContext();ac.resume()});
+navigator.serviceWorker?.register("sw.js");
+$("bell").onclick=async()=>{
+  if(!window.Notification)return note("Telefon/browser ini tidak menyokong notifikasi.");
+  const p=await Notification.requestPermission();
+  note(p==="granted"?"Notifikasi dihidupkan.":"Notifikasi disekat. Benarkan dalam tetapan browser.");
+  beep();
+};
+$("ahli").onclick=async()=>{
+  if(!gid)return note("Pilih group dulu.");
+  const {data,error}=await db.rpc("list_members",{g:gid});
+  if(error)return note(error.message);
+  $("list").replaceChildren(el("b",{textContent:"Ahli ("+data.length+")"}),...data.map(x=>el("div",{className:"m",textContent:(x.name||"Belum ada nama")+(x.admin?" ⭐ Admin":"")})));
+  note("Tekan nama group untuk kembali ke chat.");
+};
+if(!KEY.startsWith("sb_publishable_"))note("Masukkan Publishable key dalam config.js dulu.");
+else if(me)start();
+else ask("Nama anda?",v=>{me=v;localStorage.setItem("nama",v);start()});
+</script>
+</body>
+</html>
